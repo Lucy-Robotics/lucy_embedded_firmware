@@ -2,7 +2,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use lucy_embedded_firmware_core::data::LinkState;
-use lucy_embedded_firmware_host::shm::{Shm, node_name};
+use lucy_embedded_firmware_host::shm::{Shm, ShmLink, node_name};
 use lucy_embedded_firmware_host::signal::{install_stop_handler, stop_requested};
 use lucy_embedded_firmware_telemetry::loop_timer::Pace;
 
@@ -23,10 +23,12 @@ use config::{Telemetry, get_robot, robot_release, robot_tick, set_position_gains
 use maintenance_handler::handle_maintenance;
 
 const ADAPTER_REFRESH_TICKS: u64 = 100;
+const SHM_RETRY_TICKS: u64 = 20;
 
 fn main() {
     let node = node_name();
-    let mut ass = Shm::attach(&node);
+    let mut shm_link = ShmLink::new(&node);
+    let mut ass: Option<Shm> = None;
 
     let mut robot = get_robot();
     let mut board = init();
@@ -48,10 +50,7 @@ fn main() {
 
     install_stop_handler();
 
-    let mut last_command_seq = ass
-        .header()
-        .command_seq
-        .load(core::sync::atomic::Ordering::SeqCst);
+    let mut last_command_seq = 0;
 
     let epoch = Instant::now();
     let now_us = || epoch.elapsed().as_micros() as u32;
@@ -64,13 +63,20 @@ fn main() {
             let _ = writeln!(std::io::stdout(), "Loop timing: {report}");
         }
 
-        let command_seq = ass
-            .header()
-            .command_seq
-            .load(core::sync::atomic::Ordering::SeqCst);
-        if command_seq.is_multiple_of(2) && command_seq != last_command_seq {
-            robot.sync_write_shm(&ass);
-            last_command_seq = command_seq;
+        if ass.is_none()
+            && tick_count.is_multiple_of(SHM_RETRY_TICKS)
+            && let Some(attached) = shm_link.try_attach()
+        {
+            last_command_seq = command_seq(&attached);
+            ass = Some(attached);
+        }
+
+        if let Some(ass) = ass.as_ref() {
+            let command_seq = command_seq(ass);
+            if command_seq.is_multiple_of(2) && command_seq != last_command_seq {
+                robot.sync_write_shm(ass);
+                last_command_seq = command_seq;
+            }
         }
 
         if !board.connected() && tick_count.is_multiple_of(ADAPTER_REFRESH_TICKS) {
@@ -85,12 +91,21 @@ fn main() {
             gains_set = set_position_gains(&mut board);
         }
 
-        ass.header().set_link_state(if board.connected() {
-            LinkState::Connected
-        } else {
-            LinkState::Disconnected
-        });
-        ass.header().beat();
+        if let Some(ass) = ass.as_mut() {
+            ass.header().set_link_state(if board.connected() {
+                LinkState::Connected
+            } else {
+                LinkState::Disconnected
+            });
+            ass.header().beat();
+            ass.header()
+                .state_seq
+                .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+            robot.sync_read_shm(ass);
+            ass.header()
+                .state_seq
+                .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
 
         if robot.faulted() != faulted {
             faulted = robot.faulted();
@@ -104,14 +119,6 @@ fn main() {
                 }
             );
         }
-
-        ass.header()
-            .state_seq
-            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-        robot.sync_read_shm(&mut ass);
-        ass.header()
-            .state_seq
-            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
 
         if let Some(server) = maintenance_server.as_mut() {
             server.poll(|request| handle_maintenance(request, &robot, &mut board, &telemetry));
@@ -135,5 +142,13 @@ fn main() {
     }
 
     robot_release(&mut board);
-    ass.header().set_link_state(LinkState::Disconnected);
+    if let Some(ass) = ass {
+        ass.header().set_link_state(LinkState::Disconnected);
+    }
+}
+
+fn command_seq(ass: &Shm) -> u64 {
+    ass.header()
+        .command_seq
+        .load(core::sync::atomic::Ordering::SeqCst)
 }
