@@ -43,25 +43,48 @@ pub struct Shm {
 
 impl Shm {
     pub fn attach(node: &str) -> Self {
+        let mut link = ShmLink::new(node);
+        loop {
+            if let Some(shm) = link.try_attach() {
+                return shm;
+            }
+            std::thread::sleep(RETRY_PERIOD);
+        }
+    }
+}
+
+pub struct ShmLink {
+    name: String,
+    c_name: CString,
+    last_error: String,
+}
+
+impl ShmLink {
+    pub fn new(node: &str) -> Self {
         let name = shm_name(node);
         let c_name = CString::new(name.as_str()).expect("shm name contains a NUL byte");
-        let mut last_error = String::new();
+        Self {
+            name,
+            c_name,
+            last_error: String::new(),
+        }
+    }
 
-        loop {
-            match try_attach(&name, &c_name) {
-                Ok(shm) => {
-                    println!("Attached to shared memory {name}");
-                    return shm;
+    pub fn try_attach(&mut self) -> Option<Shm> {
+        let name = &self.name;
+        match try_attach(name, &self.c_name) {
+            Ok(shm) => {
+                println!("Attached to shared memory {name}");
+                Some(shm)
+            }
+            Err(error) => {
+                if error != self.last_error {
+                    eprintln!(
+                        "Waiting for shared memory {name} from the ROS 2 hardware interface: {error}"
+                    );
+                    self.last_error = error;
                 }
-                Err(error) => {
-                    if error != last_error {
-                        eprintln!(
-                            "Waiting for shared memory {name} from the ROS 2 hardware interface: {error}"
-                        );
-                        last_error = error;
-                    }
-                    std::thread::sleep(RETRY_PERIOD);
-                }
+                None
             }
         }
     }
@@ -102,7 +125,51 @@ impl DerefMut for Shm {
 
 #[cfg(test)]
 mod tests {
-    use super::shm_name_in_domain;
+    use std::ffi::CString;
+
+    use lucy_embedded_firmware_core::data::ShmHeader;
+
+    use super::{ShmLink, shm_name, shm_name_in_domain};
+
+    struct Segment(CString);
+
+    impl Segment {
+        fn create(node: &str) -> Self {
+            let name = CString::new(shm_name(node)).unwrap();
+            let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600) };
+            assert_ne!(fd, -1, "{}", std::io::Error::last_os_error());
+            let size = ShmHeader::size_for(0) as libc::off_t;
+            assert_eq!(unsafe { libc::ftruncate(fd, size) }, 0);
+            unsafe { libc::close(fd) };
+            Self(name)
+        }
+    }
+
+    impl Drop for Segment {
+        fn drop(&mut self) {
+            unsafe { libc::shm_unlink(self.0.as_ptr()) };
+        }
+    }
+
+    fn test_node(case: &str) -> String {
+        format!("lt{}{case}", std::process::id())
+    }
+
+    #[test]
+    fn missing_segment_is_not_attached() {
+        let mut link = ShmLink::new(&test_node("m"));
+        assert!(link.try_attach().is_none());
+        assert!(link.try_attach().is_none());
+    }
+
+    #[test]
+    fn segment_created_later_gets_attached() {
+        let node = test_node("c");
+        let mut link = ShmLink::new(&node);
+        assert!(link.try_attach().is_none());
+        let _segment = Segment::create(&node);
+        assert!(link.try_attach().is_some());
+    }
 
     // lucy_ros2_control's test_shared_memory_channel.cpp (LucyShmName) checks the same cases.
     #[test]
