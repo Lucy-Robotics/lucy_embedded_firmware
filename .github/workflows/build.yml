@@ -22,7 +22,7 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y libudev-dev
       - run: rustup component add rustfmt clippy
       - run: rustup target add thumbv6m-none-eabi
@@ -49,7 +49,7 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libudev-dev
       - name: cargo test
@@ -65,7 +65,7 @@ jobs:
       run:
         working-directory: firmwares/rp2040
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup target add thumbv6m-none-eabi
       - run: cargo build --release
 
@@ -75,7 +75,7 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y libudev-dev
       - run: rustup component add llvm-tools-preview
       - uses: taiki-e/install-action@cargo-llvm-cov
@@ -95,7 +95,7 @@ jobs:
             files+=("$out")
           done
           echo "files=$(IFS=,; echo "${files[*]}")" >> "$GITHUB_OUTPUT"
-      - uses: codecov/codecov-action@v4
+      - uses: codecov/codecov-action@v7
         if: success()
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -112,6 +112,6 @@ jobs:
     env:
       LUCY_MEGA_BOARD_CONFIG: ${{ github.workspace }}/firmwares/arduino_mega/ci/config_ci.rs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y gcc-avr avr-libc
       - run: cargo build --release
